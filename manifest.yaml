@@ -1,0 +1,11 @@
+metadata:
+  vendorID: "com.universal-robots"
+  urcapID: "force_torque_moving_average"
+  vendorName: "Universal Robots"
+  urcapName: "Force Torque Sensor Moving Average"
+  version: 1.0.0
+artifacts:
+  webArchives:
+  - id: "force_torque_moving_average-frontend"
+    folder: "force_torque_moving_average-frontend"
+  

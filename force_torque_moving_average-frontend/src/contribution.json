@@ -1,0 +1,23 @@
+{
+  "applicationNodes": [
+    {
+      "translationPath": "assets/i18n/",
+      "behaviorURI": "ft-moving-average-application-node.worker.js",
+      "presenterURI": "main.js",
+      "componentTagName": "com-universal-robots-force-torque-moving-average-ft-moving-average-application-node"
+    }
+  ],
+  "programNodes": [
+    {
+      "excludeFromToolbox": false,
+      "translationPath": "assets/i18n/",
+      "iconURI": "assets/icons/force_torque_moving_average.svg",
+      "behaviorURI": "ft-average-program-node.worker.js",
+      "presenterURI": "main.js",
+      "componentTagName": "com-universal-robots-force-torque-moving-average-ft-average-program-node"
+    }
+  ],
+  "smartSkills": [],
+  "sidebarItems": [],
+  "operatorScreens": []
+}

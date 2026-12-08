@@ -1,0 +1,104 @@
+@if (applicationNode) {
+    <div class="component">
+        <section class="section momentary" data-testid="momentary-section">
+            <h3>{{ 'presenter.ft-moving-average.momentary.title' | translate }}</h3>
+            <p class="description" data-testid="momentary-description">
+                {{ 'presenter.ft-moving-average.momentary.description' | translate }}
+            </p>
+        </section>
+
+        <section class="section header">
+            <h3>{{ 'presenter.ft-moving-average.title' | translate }}</h3>
+            <ur-button type="filled" data-testid="add-button" (handleClick)="addAverage()">
+                {{ 'presenter.ft-moving-average.add' | translate }}
+            </ur-button>
+        </section>
+
+        <p class="section description" data-testid="description">{{ 'presenter.ft-moving-average.description' | translate }}</p>
+
+        @if (rows.length === 0) {
+            <p class="section" data-testid="no-averages">{{ 'presenter.ft-moving-average.empty' | translate }}</p>
+        }
+
+        @for (row of rows; track row.id) {
+            <section class="section average" data-testid="average-row">
+                <!-- One row, left to right: result variable, type of measurement, then the number fields. -->
+                <div class="inline-component">
+                    <ur-dropdown
+                        data-testid="variable-dropdown"
+                        [label]="'presenter.ft-moving-average.variable.label' | translate"
+                        [options]="row.variableOptions"
+                        [selectedOption]="row.variableSelection"
+                        [placeholder]="'presenter.ft-moving-average.variable.placeholder' | translate"
+                        [allowsOptionCreation]="true"
+                        [validators]="nameValidatorsFor(row)"
+                        [createLabel]="createLabelFor(row)"
+                        [createLabelIcon]="createIconFor(row)"
+                        [createValue]="row.variableSelection || ''"
+                        bindValue="value"
+                        (optionAdd)="createVariable(row, $event)"
+                        (selectionChange)="selectVariable(row, $event)"
+                    ></ur-dropdown>
+                    <ur-dropdown
+                        data-testid="mode-dropdown"
+                        [label]="'presenter.ft-moving-average.mode.label' | translate"
+                        [options]="modeOptions"
+                        [selectedOption]="row.mode"
+                        bindValue="value"
+                        (selectionChange)="selectMode(row, $event)"
+                    ></ur-dropdown>
+                    <!-- The label is shown inside the field, like the dropdowns. Clicking a field opens the editor with its tabs. -->
+                    <ur-tab-input
+                        data-testid="duration-input"
+                        [valueType]="numberValueTypes"
+                        [label]="'presenter.ft-moving-average.duration.label' | translate"
+                        [unit]="'presenter.ft-moving-average.duration.unit' | translate"
+                        [siUnit]="'presenter.ft-moving-average.duration.unit' | translate"
+                        [tabInputValue]="row.durationValue"
+                        [valid]="row.durationValid"
+                        [variables]="numberVariables"
+                        [insertables]="expressionInsertables"
+                        [validators]="durationValidators"
+                        [positiveDigitsOnly]="true"
+                        (valueChanged)="setDuration(row, $event)"
+                    ></ur-tab-input>
+                    <ur-tab-input
+                        data-testid="frequency-input"
+                        [valueType]="numberValueTypes"
+                        [label]="'presenter.ft-moving-average.frequency.label' | translate"
+                        [unit]="'presenter.ft-moving-average.frequency.unit' | translate"
+                        [siUnit]="'presenter.ft-moving-average.frequency.unit' | translate"
+                        [tabInputValue]="row.frequencyValue"
+                        [valid]="row.frequencyValid"
+                        [variables]="numberVariables"
+                        [insertables]="expressionInsertables"
+                        [validators]="frequencyValidators"
+                        [positiveDigitsOnly]="true"
+                        (valueChanged)="setFrequency(row, $event)"
+                    ></ur-tab-input>
+                    <ur-button type="text" class="remove-button" data-testid="remove-button" (handleClick)="removeAverage(row)">
+                        {{ 'presenter.ft-moving-average.remove' | translate }}
+                    </ur-button>
+                </div>
+                @if (row.problem) {
+                    <p class="problem" role="alert" data-testid="problem">{{ row.problem }}</p>
+                }
+            </section>
+        }
+
+        <!-- Verbose mode applies to the whole URCap. The switch is shown only when debug mode is on. -->
+        @if (debugMode) {
+            <section class="section verbose" data-testid="verbose-section">
+                <ur-toggle-switch
+                    data-testid="verbose-toggle"
+                    [toggled]="verbose"
+                    [label]="'presenter.ft-moving-average.verbose.label' | translate"
+                    (handleToggle)="setVerbose($event)"
+                ></ur-toggle-switch>
+                <p class="verbose-description" data-testid="verbose-description">
+                    {{ 'presenter.ft-moving-average.verbose.description' | translate }}
+                </p>
+            </section>
+        }
+    </div>
+}

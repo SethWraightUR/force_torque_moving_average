@@ -1,0 +1,58 @@
+@if (contributedNode?.parameters; as parameters) {
+    <!-- One row, left to right: result variable, type of measurement, then the number fields. -->
+    <div class="inline-component">
+        <ur-dropdown
+            data-testid="variable-dropdown"
+            [label]="'presenter.ft-average.variable.label' | translate"
+            [options]="variableOptions"
+            [selectedOption]="variableSelection"
+            [placeholder]="'presenter.ft-average.variable.placeholder' | translate"
+            [allowsOptionCreation]="true"
+            [validators]="[variableNameValidator]"
+            [createLabel]="variableCreateLabel"
+            [createLabelIcon]="variableCreateIcon"
+            [createValue]="variableSelection || ''"
+            bindValue="value"
+            (optionAdd)="createVariable($event)"
+            (selectionChange)="selectVariable($event)"
+            (opened)="refreshVariableCreateLabel()"
+        ></ur-dropdown>
+        <ur-dropdown
+            data-testid="mode-dropdown"
+            [label]="'presenter.ft-average.mode.label' | translate"
+            [options]="modeOptions"
+            [selectedOption]="mode"
+            bindValue="value"
+            (selectionChange)="selectMode($event)"
+        ></ur-dropdown>
+        <!-- The label is shown inside the field, like the dropdowns. Clicking a field opens the editor with its tabs. -->
+        <ur-tab-input
+            data-testid="duration-input"
+            [valueType]="numberValueTypes"
+            [label]="'presenter.ft-average.duration.label' | translate"
+            [unit]="'presenter.ft-average.duration.unit' | translate"
+            [siUnit]="'presenter.ft-average.duration.unit' | translate"
+            [tabInputValue]="durationValue"
+            [valid]="durationValid"
+            [variables]="numberVariables"
+            [insertables]="expressionInsertables"
+            [validators]="durationValidators"
+            [positiveDigitsOnly]="true"
+            (valueChanged)="setDuration($event)"
+        ></ur-tab-input>
+        <ur-tab-input
+            data-testid="frequency-input"
+            [valueType]="numberValueTypes"
+            [label]="'presenter.ft-average.frequency.label' | translate"
+            [unit]="'presenter.ft-average.frequency.unit' | translate"
+            [siUnit]="'presenter.ft-average.frequency.unit' | translate"
+            [tabInputValue]="frequencyValue"
+            [valid]="frequencyValid"
+            [variables]="numberVariables"
+            [insertables]="expressionInsertables"
+            [validators]="frequencyValidators"
+            [positiveDigitsOnly]="true"
+            (valueChanged)="setFrequency($event)"
+        ></ur-tab-input>
+    </div>
+}

@@ -1,0 +1,104 @@
+{
+  "application": {
+    "nodes": {
+      "com-universal-robots-force-torque-moving-average-ft-moving-average-application-node": {
+        "title": "F/T Moving Average",
+        "supportiveText": "Keep variables updated with a moving average of the force/torque sensor"
+      }
+    }
+  },
+  "program": {
+    "tree": {
+      "nodes": {
+        "com-universal-robots-force-torque-moving-average-ft-average-program-node": "Force/Torque Average"
+      }
+    }
+  },
+  "program-node-labels": {
+    "ft-average-program-node": {
+      "nodeTitle": "{{variable}}",
+      "subTitle": {
+        "scalar": "Scalar force, {{duration}} at {{frequency}}",
+        "pose": "Force/torque per axis, {{duration}} at {{frequency}}"
+      }
+    }
+  },
+  "presenter": {
+    "ft-average": {
+      "mode": {
+        "label": "Measure",
+        "scalar": "Scalar force",
+        "pose": "Force/torque per axis"
+      },
+      "duration": {
+        "label": "Averaging time",
+        "unit": "s"
+      },
+      "frequency": {
+        "label": "Sample rate",
+        "unit": "Hz"
+      },
+      "variable": {
+        "label": "Result variable",
+        "placeholder": "Select variable",
+        "new": "New variable",
+        "rename": "Rename variable",
+        "name-invalid": "Use letters, digits and underscores, and do not start with a digit",
+        "name-taken": "A variable with this name already exists"
+      },
+      "errors": {
+        "duration-not-a-number": "Enter a number",
+        "duration-too-small": "Must be greater than 0",
+        "duration-too-large": "Must be at most {{max}} s",
+        "frequency-not-a-number": "Enter a number",
+        "frequency-too-small": "Must be at least {{min}} Hz",
+        "frequency-too-large": "Must be at most {{max}} Hz"
+      }
+    },
+    "ft-moving-average": {
+      "momentary": {
+        "title": "Momentary F/T Averages:",
+        "description": "Momentary force/torque averages can be taken by adding Force/Torque Average nodes (found under \"URCaps\") to the program."
+      },
+      "title": "F/T Moving Averages:",
+      "add": "Add average",
+      "remove": "Remove",
+      "description": "Each line starts a moving average of the force/torque sensor that runs in a separate thread. Its variable is updated continuously based on the parameters provided below. Application variables may be used for the averaging time and the sample rate, or they can be entered directly.",
+      "empty": "No moving averages yet. Press \"Add average\" to create one.",
+      "verbose": {
+        "label": "Verbose mode",
+        "description": "Adds plain-English comments to the generated URScript. They explain what every variable is for and what every line or group of lines does. This applies to the moving averages above and to every Force/Torque Average program node. The comments do not change how the robot behaves."
+      },
+      "mode": {
+        "label": "Measure",
+        "scalar": "Scalar force",
+        "pose": "Force/torque per axis"
+      },
+      "duration": {
+        "label": "Averaging time",
+        "unit": "s"
+      },
+      "frequency": {
+        "label": "Sample rate",
+        "unit": "Hz"
+      },
+      "variable": {
+        "label": "Result variable",
+        "placeholder": "Select variable",
+        "new": "New variable",
+        "rename": "Rename variable"
+      },
+      "errors": {
+        "duration-not-a-number": "Enter a number",
+        "duration-too-small": "Must be greater than 0",
+        "duration-too-large": "Must be at most {{max}} s",
+        "frequency-not-a-number": "Enter a number",
+        "frequency-too-small": "Must be at least {{min}} Hz",
+        "frequency-too-large": "Must be at most {{max}} Hz",
+        "name-empty": "Enter a name",
+        "name-invalid": "Use letters, digits and underscores, and start with a letter",
+        "name-in-use": "A variable with this name already exists"
+      }
+    }
+  }
+}

@@ -1,0 +1,96 @@
+@import '../../../styles.scss';
+
+:host {
+  display: block;
+  box-sizing: border-box;
+  min-height: 0;
+  // The application page clips overflow, so this presenter must stay inside the space
+  // under the 64px contribution title and scroll its own content.
+  max-height: calc(var(--content-height) - var(--spacing-05) - 64px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.component {
+  .section {
+    padding: 0.5rem 0.5rem 1rem;
+  }
+
+  h3 {
+    margin: 0;
+    font: var(--font-title-medium);
+  }
+
+  // How to take a one-shot average, above the continuous moving averages.
+  .momentary {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-02);
+
+    .description {
+      margin: 0;
+    }
+  }
+
+  // Title on the left, the button that adds a moving average pinned to the right.
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--spacing-03);
+    padding-bottom: 0;
+  }
+
+  .description {
+    margin: 0;
+  }
+
+  // Every moving average is one line of fields. A message about it goes under the line.
+  .average {
+    padding-bottom: var(--spacing-03);
+
+    &:nth-of-type(even) {
+      background-color: var(--color-background-secondary, rgba(0, 0, 0, 0.04));
+    }
+  }
+
+  .inline-component {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--spacing-03);
+  }
+
+  .inline-component > ur-dropdown {
+    flex: 1 1 0;
+    min-width: 8rem;
+    max-width: 200px;
+  }
+
+  .inline-component > ur-tab-input {
+    flex: 1 1 0;
+    min-width: 144px;
+    max-width: 240px;
+  }
+
+  .remove-button {
+    flex-shrink: 0;
+  }
+
+  // The verbose switch is the last thing on the page: the switch, then a line that says what it does.
+  .verbose {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-02);
+
+    .verbose-description {
+      margin: 0;
+    }
+  }
+
+  .problem {
+    margin: var(--spacing-02) 0 0;
+    color: var(--color-text-error, #c62828);
+  }
+}

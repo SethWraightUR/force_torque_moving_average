@@ -1,0 +1,23 @@
+@import '../../../styles.scss';
+
+// A program node is one row in the program tree, so every field sits on the same line.
+// The row has a fixed height. Anything taller than it is cut off by the program line.
+.inline-component {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  height: 40px;
+  gap: var(--spacing-03);
+}
+
+.inline-component > ur-dropdown {
+  flex: 0 1 auto;
+  min-width: 8rem;
+  max-width: 160px;
+}
+
+.inline-component > ur-tab-input {
+  flex: 0 1 auto;
+  min-width: 144px;
+  max-width: 240px;
+}
