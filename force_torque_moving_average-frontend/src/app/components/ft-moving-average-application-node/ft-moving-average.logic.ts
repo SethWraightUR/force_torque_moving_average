@@ -16,6 +16,7 @@ import {
     DEFAULT_MODE,
     describeNumberInput,
     explain,
+    generateFtAverageFunctions,
     isMode,
     isNumberInput,
     MAX_DURATION_SECONDS,
@@ -810,5 +811,17 @@ export function generateMovingAveragePreamble(node: FtMovingAverageApplicationNo
         `Start the thread now. ${MOVING_AVERAGE_THREAD_HANDLE} remembers the running thread, so the program could stop it later if it needed to.`,
     );
     builder.runThread(MOVING_AVERAGE_THREAD_HANDLE, MOVING_AVERAGE_THREAD_NAME);
+    return builder;
+}
+
+/**
+ * Generates the whole preamble of the application node. It starts with the functions that every
+ * "Force/Torque Average" program node calls, because the preamble of this node is generated once and before
+ * the preamble of any program node. The moving averages follow. The functions do not depend on the entries, so
+ * they are defined even when no moving average can run.
+ */
+export function generateApplicationPreamble(node: FtMovingAverageApplicationNodeNode, resolved: ResolvedEntries = {}): ScriptBuilder {
+    const builder = generateFtAverageFunctions(node?.verbose === true);
+    builder.addRaw(generateMovingAveragePreamble(node, resolved).getScript());
     return builder;
 }

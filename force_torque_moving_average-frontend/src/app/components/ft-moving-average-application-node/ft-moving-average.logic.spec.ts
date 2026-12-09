@@ -13,6 +13,7 @@ import {
     createEntry,
     emptyNode,
     entryProblem,
+    generateApplicationPreamble,
     generateMovingAveragePreamble,
     helperNames,
     isApplicationVariable,
@@ -540,6 +541,32 @@ describe('ft-moving-average.logic', () => {
             const script = generateMovingAveragePreamble(nodeOf(entry('a', 'scalar', { duration: expressionInput('1\n+ 1') }))).getScript();
             expect(script).toContain('over 1 + 1 s');
             expect(lines(script).every((line) => line === '' || !line.startsWith('+'))).toBeTrue();
+        });
+    });
+
+    describe('generateApplicationPreamble', () => {
+        it('defines the shared averaging functions even when there are no moving averages', () => {
+            const script = lines(generateApplicationPreamble(emptyNode()).getScript());
+            expect(script.filter((line) => line.startsWith('def '))).toEqual([
+                'def ft_average_scalar(ftavg_duration,ftavg_frequency):',
+                'def ft_average_pose(ftavg_duration,ftavg_frequency):',
+            ]);
+            expect(script.some((line) => line.startsWith('thread '))).toBeFalse();
+        });
+
+        it('defines the functions before the moving averages and keeps the moving averages as they are', () => {
+            const node = nodeOf(entry('a', 'scalar'));
+            const preamble = generateApplicationPreamble(node).getScript();
+            const movingAverages = generateMovingAveragePreamble(node).getScript();
+            expect(preamble.endsWith(movingAverages)).toBeTrue();
+            expect(preamble.indexOf('def ft_average_pose(')).toBeLessThan(preamble.indexOf('global a_avg'));
+        });
+
+        it('explains the functions only in verbose mode', () => {
+            const quiet = generateApplicationPreamble(nodeOf()).getScript();
+            const talkative = generateApplicationPreamble(withVerbose(nodeOf(), true)).getScript();
+            expect(quiet).not.toContain('shared functions');
+            expect(talkative).toContain('shared functions');
         });
     });
 

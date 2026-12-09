@@ -15,7 +15,7 @@ import { SelectedInput } from '@universal-robots/ui-models';
 import { firstValueFrom } from 'rxjs';
 import {
     emptyNode,
-    generateMovingAveragePreamble,
+    generateApplicationPreamble,
     normalizeNode,
     ResolvedEntries,
     ResolvedMovingAverageVariable,
@@ -104,10 +104,13 @@ async function resolveEntries(node: FtMovingAverageApplicationNodeNode): Promise
 /** A new node has no moving averages. The user adds them. */
 const createApplicationNode = (): OptionalPromise<FtMovingAverageApplicationNodeNode> => emptyNode();
 
-/** Starts the thread that keeps every moving average up to date at the start of every program. */
+/**
+ * Defines the functions the "Force/Torque Average" program nodes call, and starts the thread that keeps every
+ * moving average up to date, at the start of every program.
+ */
 const generatePreamble = async (node: ApplicationNode): Promise<ScriptBuilder> => {
     const movingAverageNode = node as FtMovingAverageApplicationNodeNode;
-    return generateMovingAveragePreamble(movingAverageNode, await resolveEntries(movingAverageNode));
+    return generateApplicationPreamble(movingAverageNode, await resolveEntries(movingAverageNode));
 };
 
 /** Fills in anything a loaded node does not have. Entries that have no variable cannot be repaired and are dropped. */

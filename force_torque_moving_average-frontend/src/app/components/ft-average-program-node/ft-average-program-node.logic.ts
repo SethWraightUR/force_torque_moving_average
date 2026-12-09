@@ -46,6 +46,12 @@ export const POSE_AXIS_COUNT = 6;
 /** Prefix of every helper variable written to the generated script, to avoid clashes with program variables. */
 const HELPER_PREFIX = 'ftavg_';
 
+/** Prefix of the name of every function written to the generated script, to avoid clashes with program functions. */
+const FUNCTION_PREFIX = 'ft_average_';
+
+/** Every mode, in the order their functions are defined. */
+const ALL_MODES: readonly FtAverageMode[] = ['scalar', 'pose'];
+
 /** Decimals used for number literals. URScript literals must not use exponent notation. */
 const LITERAL_DECIMALS = 6;
 
@@ -341,18 +347,21 @@ export function ftAverageLabel(
     ];
 }
 
-/** Names of the helper variables used by the generated script. They are unique per result variable. */
-export function helperNames(variableName: string) {
-    const base = `${HELPER_PREFIX}${variableName.replace(/[^A-Za-z0-9_]/g, '_')}`;
+/**
+ * Names of the variables used inside the averaging functions. They are parameters and local variables of the
+ * functions, so every function has its own and they cannot clash with each other or with program variables.
+ */
+export function helperNames() {
+    const base = HELPER_PREFIX;
     return {
-        count: `${base}_count`,
-        target: `${base}_target`,
-        duration: `${base}_duration`,
-        frequency: `${base}_frequency`,
-        wait: `${base}_wait`,
-        step: `${base}_step`,
-        sample: `${base}_sample`,
-        sum: (axis: number | null) => (axis === null ? `${base}_sum` : `${base}_sum${axis}`),
+        count: `${base}count`,
+        target: `${base}target`,
+        duration: `${base}duration`,
+        frequency: `${base}frequency`,
+        wait: `${base}wait`,
+        step: `${base}step`,
+        sample: `${base}sample`,
+        sum: (axis: number | null) => (axis === null ? `${base}sum` : `${base}sum${axis}`),
     };
 }
 
@@ -408,43 +417,49 @@ export function clampVariable(builder: ScriptBuilder, verbose: boolean, variable
 }
 
 /**
- * Declares the result variable and the helper variables as globals before the program starts.
- * Declaring the result variable here makes it visible in the variable list before the node has run.
- * In verbose mode every variable gets a comment that says what it means. An invalid node emits nothing.
+ * Name of the URScript function that averages the sensor in a mode. There is one function per mode, shared by
+ * every "Force/Torque Average" program node. It is defined once in the preamble, and the nodes only call it.
  */
-export function generateFtAveragePreamble(
-    node: FtAverageProgramNodeNode,
-    resolved?: ResolvedVariable,
-    inputs: ResolvedInputs = {},
-    verbose = false,
-): ScriptBuilder {
-    const builder = new ScriptBuilder();
-    if (!validateFtAverageNode(node, resolved, inputs).isValid) {
-        return builder;
-    }
-    const { mode, variable } = node.parameters;
-    const name = resultVariableName(variable, resolved);
-    const helpers = helperNames(name);
+export function averageFunctionName(mode: FtAverageMode): string {
+    return `${FUNCTION_PREFIX}${mode}`;
+}
+
+/**
+ * Writes the URScript function that samples the force sensor and returns the average. It is called from the
+ * program node, so the program only holds a single line per node instead of the whole script.
+ *
+ * The function takes `duration * frequency` samples, rounded and never fewer than one. The duration and the
+ * frequency are arguments, because they can come from a variable or an expression whose value is only known
+ * when the node runs. They are kept inside the limits of the number fields, so a variable cannot make the
+ * function divide by zero or run for hours. Between two samples the function waits a whole number of
+ * controller cycles (`sync()`), derived from the controller step time at run time, so the spacing is
+ * deterministic. The function returns the average as soon as the last sample has been taken. It returns a
+ * float for the scalar mode and a pose that holds the average of each axis for the pose mode.
+ *
+ * Every helper variable is `local` to the function, so a call cannot disturb the variables of the program,
+ * and the function can be called any number of times, for example inside a loop.
+ *
+ * In verbose mode the function also carries plain-English comments that explain what every line or group of
+ * lines does. They are comments only, so the function behaves exactly the same with or without them.
+ */
+function appendAverageFunction(builder: ScriptBuilder, mode: FtAverageMode, verbose: boolean): void {
+    const helpers = helperNames();
     const pose = mode === 'pose';
+    const axes = Array.from({ length: POSE_AXIS_COUNT }, (_, axis) => axis);
 
     explain(
         builder,
         verbose,
-        `Force Torque Average, variables for "${name}": these are created once, before the program starts moving, so that they already exist when the node runs later.`,
+        `Force Torque Average, function for ${pose ? 'the force and torque of all six axes' : 'the overall force'}: it is only defined here, once, before the program starts moving, and it is shared by every node that measures the same thing. Nothing in it runs until a node calls it. ` +
+            `Each call reads the robot's force sensor again and again for the averaging time, at the sample rate it is given, ` +
+            'adds all the readings up and divides the total by the number of readings. The average is handed back to the node that called it.',
     );
-    explain(
-        builder,
-        verbose,
-        pose
-            ? `${name} is the RESULT. When the node has finished it holds six numbers: the average of each of the six force/torque readings, in the order ` +
-                  'force X, force Y, force Z, torque X, torque Y, torque Z. A "pose" variable is only used as a convenient box for six numbers, it is not a position. It starts at zero.'
-            : `${name} is the RESULT. When the node has finished it holds one number: the average overall force in newtons, as measured by force(). It starts at zero.`,
-    );
-    builder.globalVariable(name, initialValue(mode));
-    declareLocal(builder, verbose, helpers.count, '0', 'how many readings have been taken so far. It counts up from 0 while the node runs.');
-    declareLocal(builder, verbose, helpers.target, '0', 'how many readings the node has to take in total (averaging time multiplied by sample rate).');
-    declareLocal(builder, verbose, helpers.duration, '0.0', 'the averaging time in seconds, which is how long the node measures for.');
-    declareLocal(builder, verbose, helpers.frequency, '0.0', 'the sample rate in readings per second (Hz), which is how often a reading is taken.');
+    builder.defineFunction(averageFunctionName(mode), helpers.duration, helpers.frequency);
+    explain(builder, verbose, `${helpers.duration} is the averaging time in seconds and ${helpers.frequency} is the sample rate in readings per second (Hz). The node that calls this function gives both.`);
+
+    // Helper variables. They are local, so they are created again, from zero, on every call.
+    declareLocal(builder, verbose, helpers.count, '0', 'how many readings have been taken so far. It counts up from 0 while the function runs.');
+    declareLocal(builder, verbose, helpers.target, '0', 'how many readings have to be taken in total (averaging time multiplied by sample rate).');
     declareLocal(
         builder,
         verbose,
@@ -458,10 +473,10 @@ export function generateFtAveragePreamble(
             builder,
             verbose,
             helpers.sample,
-            'p[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]',
+            initialValue('pose'),
             'the newest force/torque reading, which holds six numbers. It is replaced by a new reading every time one is taken.',
         );
-        for (let axis = 0; axis < POSE_AXIS_COUNT; axis++) {
+        for (const axis of axes) {
             declareLocal(
                 builder,
                 verbose,
@@ -479,59 +494,13 @@ export function generateFtAveragePreamble(
             'the running total of all force readings. Dividing it by the number of readings at the end gives the average.',
         );
     }
-    return builder;
-}
 
-/**
- * Generates the script that samples the force sensor and stores the average in the result variable.
- *
- * The node takes `duration * frequency` samples, rounded and never fewer than one. The duration and the
- * frequency are read when the node runs, because they can come from a variable or an expression. They are
- * kept inside the limits of the number fields, so a variable cannot make the node divide by zero or run
- * for hours. Between two samples the node waits a whole number of controller cycles (`sync()`), derived
- * from the controller step time at run time, so the spacing is deterministic. The node finishes when the
- * last sample has been taken. An invalid node emits nothing.
- *
- * In verbose mode the script also carries plain-English comments that explain what every line or group of
- * lines does. They are comments only, so the script behaves exactly the same with or without them.
- */
-export function generateFtAverageScript(
-    node: FtAverageProgramNodeNode,
-    resolved?: ResolvedVariable,
-    inputs: ResolvedInputs = {},
-    verbose = false,
-): ScriptBuilder {
-    const builder = new ScriptBuilder();
-    if (!validateFtAverageNode(node, resolved, inputs).isValid) {
-        return builder;
-    }
-    const parameters = node.parameters;
-    const name = resultVariableName(parameters.variable, resolved);
-    const helpers = helperNames(name);
-    const pose = parameters.mode === 'pose';
-    const axes = Array.from({ length: POSE_AXIS_COUNT }, (_, axis) => axis);
-    const durationText = describeNumberInput(parameters.duration, inputs.duration, DEFAULT_DURATION_SECONDS);
-    const frequencyText = describeNumberInput(parameters.frequency, inputs.frequency, DEFAULT_FREQUENCY_HZ);
-
-    builder.comment(
-        // An expression is typed by the user, so it is put on one line to keep it inside the comment.
-        `Force Torque Moving Average: ${name} = average of ${pose ? 'get_tcp_force()' : 'force()'} ` +
-            `over ${durationText} s at ${frequencyText} Hz`.replace(/\s+/g, ' '),
-    );
-
+    // STEP 1. Keep the duration and the frequency within the limits of the number fields.
     explain(
         builder,
         verbose,
-        `What this node does, in short: it reads the robot's force sensor again and again for ${durationText} seconds, ${frequencyText} times per second. ` +
-            `It adds all the readings up and divides the total by the number of readings. That average is stored in ${name}.`,
+        'STEP 1 - Check the settings. They were worked out by the node when it called this function, because they may come from a variable or a calculation whose value can change.',
     );
-
-    // STEP 1. Read the duration and the frequency now and keep them within the limits of the number fields.
-    explain(builder, verbose, 'STEP 1 - Read the settings. They are read now, while the node runs, because they may come from a variable or a calculation whose value can change.');
-    explain(builder, verbose, `${helpers.duration} gets the averaging time in seconds.`);
-    builder.assign(helpers.duration, numberExpression(parameters.duration, inputs.duration));
-    explain(builder, verbose, `${helpers.frequency} gets the sample rate in readings per second.`);
-    builder.assign(helpers.frequency, numberExpression(parameters.frequency, inputs.frequency));
     explain(
         builder,
         verbose,
@@ -558,26 +527,11 @@ export function generateFtAverageScript(
     builder.assign(helpers.target, '1');
     builder.end();
 
-    // STEP 3. Reset the accumulators so the node can run more than once.
+    // STEP 3. Controller cycles between two samples, at least one.
     explain(
         builder,
         verbose,
-        'STEP 3 - Start from zero. The counter and the running totals are cleared so the node gives the right answer every time it runs, for example when it is inside a loop.',
-    );
-    builder.assign(helpers.count, '0');
-    if (pose) {
-        explain(builder, verbose, 'Clear the running total of each of the six force/torque values.');
-        axes.forEach((axis) => builder.assign(helpers.sum(axis), '0.0'));
-    } else {
-        explain(builder, verbose, 'Clear the running total of the force.');
-        builder.assign(helpers.sum(null), '0.0');
-    }
-
-    // STEP 4. Controller cycles between two samples, at least one.
-    explain(
-        builder,
-        verbose,
-        'STEP 4 - Work out how long to pause between two readings. The robot controller works in tiny fixed time steps called cycles. ' +
+        'STEP 3 - Work out how long to pause between two readings. The robot controller works in tiny fixed time steps called cycles. ' +
             '1 divided by the sample rate is the time between readings in seconds, and get_steptime() is the length of one cycle in seconds. ' +
             'Dividing the first by the second gives the number of cycles to wait, rounded to a whole number.',
     );
@@ -587,8 +541,8 @@ export function generateFtAverageScript(
     builder.assign(helpers.wait, '1');
     builder.end();
 
-    // STEP 5. Take the samples.
-    explain(builder, verbose, `STEP 5 - Take the readings. Everything inside this loop is repeated until ${helpers.count} reaches ${helpers.target}.`);
+    // STEP 4. Take the samples.
+    explain(builder, verbose, `STEP 4 - Take the readings. Everything inside this loop is repeated until ${helpers.count} reaches ${helpers.target}.`);
     builder.beginWhile(`${helpers.count} < ${helpers.target}`);
     if (pose) {
         explain(builder, verbose, `Ask the robot for the force and torque it feels right now on all six axes (get_tcp_force()) and keep them in ${helpers.sample}.`);
@@ -621,25 +575,128 @@ export function generateFtAverageScript(
     explain(builder, verbose, 'End of the readings loop. If more readings are needed, the script jumps back to the start of the loop.');
     builder.end();
 
-    // STEP 6. Store the average.
+    // STEP 5. Hand back the average.
     if (pose) {
         explain(
             builder,
             verbose,
-            `STEP 6 - All readings are taken. Divide each running total by the number of readings (${helpers.count}) to get the six averages, and store them in ${name}, ` +
+            `STEP 5 - All readings are taken. Divide each running total by the number of readings (${helpers.count}) to get the six averages and hand them back, ` +
                 'in the order force X, force Y, force Z, torque X, torque Y, torque Z.',
         );
         const averages = axes.map((axis) => `${helpers.sum(axis)} / ${helpers.count}`).join(', ');
-        builder.assign(name, `p[${averages}]`);
+        builder.addStatements(`return p[${averages}]`);
     } else {
         explain(
             builder,
             verbose,
-            `STEP 6 - All readings are taken. Divide the running total by the number of readings (${helpers.count}) to get the average force, and store it in ${name}. ` +
-                'The rest of the program can now use this number.',
+            `STEP 5 - All readings are taken. Divide the running total by the number of readings (${helpers.count}) to get the average force and hand it back. ` +
+                'The node that called this function stores it in its result variable.',
         );
-        builder.assign(name, `${helpers.sum(null)} / ${helpers.count}`);
+        builder.addStatements(`return ${helpers.sum(null)} / ${helpers.count}`);
     }
+    builder.end();
+    explain(builder, verbose, `End of the definition of ${averageFunctionName(mode)}.`);
+}
+
+/**
+ * Defines the two functions that compute an average, one for each mode, before the program starts. Every
+ * "Force/Torque Average" program node calls one of them, so the whole averaging script is written into the
+ * program only once, however many nodes there are. This is generated by the application node, whose preamble
+ * runs once and before the preamble of any program node.
+ * In verbose mode every function gets comments that say what it does and what its variables mean.
+ */
+export function generateFtAverageFunctions(verbose = false): ScriptBuilder {
+    const builder = new ScriptBuilder();
+    explain(
+        builder,
+        verbose,
+        'Force Torque Average, shared functions: there is one function for the overall force and one for the force and torque of all six axes. ' +
+            'They are defined here once, so every Force Torque Average node in the program can use them without repeating the script.',
+    );
+    for (const mode of ALL_MODES) {
+        appendAverageFunction(builder, mode, verbose);
+    }
+    return builder;
+}
+
+/**
+ * Declares the result variable of the node as a global before the program starts. Declaring it here makes it
+ * visible in the variable list before the node has run. The function that computes the average is not defined
+ * here, because it is shared by all nodes. See {@link generateFtAverageFunctions}.
+ * In verbose mode the variable gets a comment that says what it means. An invalid node emits nothing.
+ */
+export function generateFtAveragePreamble(
+    node: FtAverageProgramNodeNode,
+    resolved?: ResolvedVariable,
+    inputs: ResolvedInputs = {},
+    verbose = false,
+): ScriptBuilder {
+    const builder = new ScriptBuilder();
+    if (!validateFtAverageNode(node, resolved, inputs).isValid) {
+        return builder;
+    }
+    const { mode, variable } = node.parameters;
+    const name = resultVariableName(variable, resolved);
+    const pose = mode === 'pose';
+
+    explain(
+        builder,
+        verbose,
+        `Force Torque Average, "${name}": the result variable is created once, before the program starts moving, so that it already exists when the node runs later.`,
+    );
+    explain(
+        builder,
+        verbose,
+        pose
+            ? `${name} is the RESULT. When the node has finished it holds six numbers: the average of each of the six force/torque readings, in the order ` +
+                  'force X, force Y, force Z, torque X, torque Y, torque Z. A "pose" variable is only used as a convenient box for six numbers, it is not a position. It starts at zero.'
+            : `${name} is the RESULT. When the node has finished it holds one number: the average overall force in newtons, as measured by force(). It starts at zero.`,
+    );
+    builder.globalVariable(name, initialValue(mode));
+    return builder;
+}
+
+/**
+ * Generates the script of the program node: one call of the shared function of its mode. The duration and the
+ * frequency are given as arguments and are worked out when the node runs, because they can come from a variable
+ * or an expression. The returned average is stored in the result variable. An invalid node emits nothing.
+ *
+ * In verbose mode the script also carries a plain-English comment that explains the call.
+ */
+export function generateFtAverageScript(
+    node: FtAverageProgramNodeNode,
+    resolved?: ResolvedVariable,
+    inputs: ResolvedInputs = {},
+    verbose = false,
+): ScriptBuilder {
+    const builder = new ScriptBuilder();
+    if (!validateFtAverageNode(node, resolved, inputs).isValid) {
+        return builder;
+    }
+    const parameters = node.parameters;
+    const name = resultVariableName(parameters.variable, resolved);
+    const pose = parameters.mode === 'pose';
+    const functionName = averageFunctionName(parameters.mode);
+    const durationText = describeNumberInput(parameters.duration, inputs.duration, DEFAULT_DURATION_SECONDS);
+    const frequencyText = describeNumberInput(parameters.frequency, inputs.frequency, DEFAULT_FREQUENCY_HZ);
+
+    builder.comment(
+        // An expression is typed by the user, so it is put on one line to keep it inside the comment.
+        `Force Torque Moving Average: ${name} = average of ${pose ? 'get_tcp_force()' : 'force()'} ` +
+            `over ${durationText} s at ${frequencyText} Hz`.replace(/\s+/g, ' '),
+    );
+    explain(
+        builder,
+        verbose,
+        `What this node does, in short: it calls ${functionName}, which is defined once at the start of the program and shared by all Force Torque Average nodes. ` +
+            `That function reads the robot's force sensor again and again for ${durationText} seconds, ${frequencyText} times per second, ` +
+            `and hands back the average of the readings. The average is stored in ${name}. ` +
+            'The settings are worked out now, while the node runs, because they may come from a variable or a calculation whose value can change.',
+    );
+    // An expression is typed by the user, so it is put on one line to keep the call on one line.
+    const duration = numberExpression(parameters.duration, inputs.duration).replace(/\s+/g, ' ');
+    const frequency = numberExpression(parameters.frequency, inputs.frequency).replace(/\s+/g, ' ');
+    builder.assign(name, `${functionName}(${duration}, ${frequency})`);
     return builder;
 }
 

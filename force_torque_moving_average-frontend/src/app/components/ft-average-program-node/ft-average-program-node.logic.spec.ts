@@ -1,11 +1,13 @@
 import { VariableDeclaration, VariableReference } from '@universal-robots/contribution-api';
 import {
+    averageFunctionName,
     checkDuration,
     checkFrequency,
     describeNumberInput,
     labelNumberInput,
     formatNumber,
     ftAverageLabel,
+    generateFtAverageFunctions,
     generateFtAveragePreamble,
     generateFtAverageScript,
     helperNames,
@@ -70,6 +72,55 @@ function lines(script: string): string[] {
         .split('\n')
         .map((line) => line.trim())
         .filter((line) => line.length > 0);
+}
+
+/**
+ * Runs a generated script the way the controller would, so the tests can check the averages and not only the
+ * text. The script is translated line by line to JavaScript. Only the parts of URScript the generator writes
+ * are translated. `sync()` only counts the controller cycles waited. Returns the variables of the script.
+ */
+function run(script: string, sensors: { force?: () => number; tcpForce?: () => number[] } = {}, stepTime = 0.002) {
+    let syncs = 0;
+    const translated = lines(script)
+        .map((line) => {
+            if (line.startsWith('#')) {
+                return '';
+            }
+            if (line === 'end') {
+                return '}';
+            }
+            if (line === 'sync()') {
+                return 'sync();';
+            }
+            return line
+                .replace(/^(?:local|global) /, 'var ')
+                .replace(/^def (\w+)\((.*)\):$/, 'function $1($2) {')
+                .replace(/^(if|while) \((.*)\):$/, '$1 ($2) {')
+                .replace(/\bp\[/g, '[');
+        })
+        .join('\n');
+    // eslint-disable-next-line no-new-func
+    const variables = new Function(
+        'floor',
+        'get_steptime',
+        'force',
+        'get_tcp_force',
+        'sync',
+        `${translated}\nreturn { read: (name) => eval(name) };`,
+    )(
+        Math.floor,
+        () => stepTime,
+        () => sensors.force?.(),
+        () => sensors.tcpForce?.(),
+        () => syncs++,
+    );
+    return { read: (name: string): unknown => variables.read(name), syncs: () => syncs };
+}
+
+/** A sensor that reads 1, 2, 3 and so on, one value for every reading taken. */
+function counting(): () => number {
+    let count = 0;
+    return () => ++count;
 }
 
 describe('ft-average-program-node.logic', () => {
@@ -264,51 +315,39 @@ describe('ft-average-program-node.logic', () => {
     });
 
     describe('generateFtAverageScript', () => {
-        it('averages force() for the scalar mode', () => {
-            const script = lines(
-                generateFtAverageScript(node('scalar', { duration: valueInput(2), frequency: valueInput(50) })).getScript(),
-            );
-            expect(script).toContain('ftavg_avg_count = 0');
-            expect(script).toContain('ftavg_avg_sum = 0.0');
-            expect(script).toContain('ftavg_avg_duration = 2.0');
-            expect(script).toContain('ftavg_avg_frequency = 50.0');
-            expect(script).toContain('ftavg_avg_target = floor(ftavg_avg_duration * ftavg_avg_frequency + 0.5)');
-            expect(script).toContain('ftavg_avg_wait = floor((1.0 / ftavg_avg_frequency) / get_steptime() + 0.5)');
-            expect(script).toContain('while (ftavg_avg_count < ftavg_avg_target):');
-            expect(script).toContain('ftavg_avg_sum = ftavg_avg_sum + force()');
-            expect(script).toContain('sync()');
-            expect(script[script.length - 1]).toBe('avg = ftavg_avg_sum / ftavg_avg_count');
-            expect(script.join('\n')).not.toContain('get_tcp_force');
+        it('calls the shared function of the scalar mode with the duration and the frequency', () => {
+            const script = lines(generateFtAverageScript(node('scalar', { duration: valueInput(2), frequency: valueInput(50) })).getScript());
+            expect(script[script.length - 1]).toBe('avg = ft_average_scalar(2.0, 50.0)');
+            // The script of the node is a call, not the whole averaging script.
+            const statements = script.filter((line) => !line.startsWith('#')).join('\n');
+            expect(statements).not.toContain('force()');
+            expect(statements).not.toContain('while');
         });
 
-        it('averages every axis of get_tcp_force() for the pose mode', () => {
-            const script = lines(
-                generateFtAverageScript(node('pose', { duration: valueInput(0.5), frequency: valueInput(10) })).getScript(),
-            );
-            expect(script).toContain('while (ftavg_avg_count < ftavg_avg_target):');
-            expect(script).toContain('ftavg_avg_sample = get_tcp_force()');
-            for (let axis = 0; axis < 6; axis++) {
-                expect(script).toContain(`ftavg_avg_sum${axis} = 0.0`);
-                expect(script).toContain(`ftavg_avg_sum${axis} = ftavg_avg_sum${axis} + ftavg_avg_sample[${axis}]`);
-            }
-            expect(script[script.length - 1]).toBe(
-                'avg = p[ftavg_avg_sum0 / ftavg_avg_count, ftavg_avg_sum1 / ftavg_avg_count, ' +
-                    'ftavg_avg_sum2 / ftavg_avg_count, ftavg_avg_sum3 / ftavg_avg_count, ' +
-                    'ftavg_avg_sum4 / ftavg_avg_count, ftavg_avg_sum5 / ftavg_avg_count]',
-            );
-            expect(script.join('\n')).not.toContain('+ force()');
+        it('calls the shared function of the pose mode', () => {
+            const script = lines(generateFtAverageScript(node('pose', { duration: valueInput(0.5), frequency: valueInput(10) })).getScript());
+            expect(script[script.length - 1]).toBe('avg = ft_average_pose(0.5, 10.0)');
+            expect(script.filter((line) => !line.startsWith('#')).join('\n')).not.toContain('get_tcp_force');
         });
 
-        it('balances every block', () => {
+        it('only writes a comment and the call for every node', () => {
             for (const mode of ['scalar', 'pose'] as FtAverageMode[]) {
                 const script = lines(generateFtAverageScript(node(mode)).getScript());
-                const opened = script.filter((line) => /^(if|while)\b/.test(line)).length;
-                const closed = script.filter((line) => line === 'end').length;
-                expect(closed).toBe(opened);
+                expect(script.length).toBe(2);
+                expect(script[0].startsWith('# Force Torque Moving Average: avg = average of')).toBeTrue();
             }
         });
 
-        it('reads a duration and frequency taken from a variable or an expression when the node runs', () => {
+        it('calls the same function for every node of a mode, whatever its variable', () => {
+            const first = lines(generateFtAverageScript(node('scalar')).getScript()).pop() as string;
+            const second = lines(
+                generateFtAverageScript(node('scalar', { variable: declaration('other') }), undefined, {}).getScript(),
+            ).pop() as string;
+            expect(first).toBe('avg = ft_average_scalar(1.0, 100.0)');
+            expect(second).toBe('other = ft_average_scalar(1.0, 100.0)');
+        });
+
+        it('passes a duration and frequency taken from a variable or an expression when the node runs', () => {
             const script = lines(
                 generateFtAverageScript(
                     node('scalar', { duration: variableInput(), frequency: expressionInput('rate * 2') }),
@@ -316,40 +355,21 @@ describe('ft-average-program-node.logic', () => {
                     { duration: NUMBER_VARIABLE },
                 ).getScript(),
             );
-            expect(script).toContain('ftavg_avg_duration = my_time');
-            expect(script).toContain('ftavg_avg_frequency = (rate * 2)');
+            expect(script[script.length - 1]).toBe('avg = ft_average_scalar(my_time, (rate * 2))');
             expect(script.join('\n')).toContain('# Force Torque Moving Average: avg = average of force() over my_time s at rate * 2 Hz');
         });
 
-        it('keeps the duration and frequency inside the limits when the node runs', () => {
-            const script = lines(generateFtAverageScript(node('scalar')).getScript());
-            const at = (line: string) => script.indexOf(line);
-            for (const [variable, min, max] of [
-                ['ftavg_avg_duration', '0.0', '3600.0'],
-                ['ftavg_avg_frequency', '0.1', '500.0'],
-            ]) {
-                const low = at(`if (${variable} < ${min}):`);
-                const high = at(`if (${variable} > ${max}):`);
-                expect(low).toBeGreaterThan(-1);
-                expect(script[low + 1]).toBe(`${variable} = ${min}`);
-                expect(high).toBeGreaterThan(-1);
-                expect(script[high + 1]).toBe(`${variable} = ${max}`);
-            }
-            // The limits are applied before the number of samples and the wait are worked out.
-            expect(at('if (ftavg_avg_frequency > 500.0):')).toBeLessThan(at('ftavg_avg_target = floor(ftavg_avg_duration * ftavg_avg_frequency + 0.5)'));
-            expect(script).toContain('if (ftavg_avg_target < 1):');
-        });
-
-        it('puts an expression on one line in the comment', () => {
+        it('puts an expression on one line in the comment and in the call', () => {
             const script = generateFtAverageScript(node('scalar', { duration: expressionInput('a\n+ b') })).getScript();
             expect(script).toContain('over a + b s');
+            expect(lines(script)[1]).toBe('avg = ft_average_scalar((a + b), 100.0)');
         });
 
         it('uses the resolved name of a referenced variable', () => {
             const script = lines(
                 generateFtAverageScript(node('scalar', { variable: reference() }), { name: 'my_force', valueType: 'float' }).getScript(),
             );
-            expect(script[script.length - 1]).toBe('my_force = ftavg_my_force_sum / ftavg_my_force_count');
+            expect(script[script.length - 1]).toBe('my_force = ft_average_scalar(1.0, 100.0)');
         });
 
         it('emits nothing for an invalid node', () => {
@@ -360,48 +380,142 @@ describe('ft-average-program-node.logic', () => {
     });
 
     describe('generateFtAveragePreamble', () => {
-        /** Whether the script declares a helper with this initial value, with or without the `local` or `global` keyword. */
-        function declares(script: string[], name: string, value: string): boolean {
-            return ['', 'local ', 'global '].some((keyword) => script.includes(`${keyword}${name} = ${value}`));
-        }
-
-        it('declares a float result and its helpers for the scalar mode', () => {
-            const script = lines(generateFtAveragePreamble(node('scalar')).getScript());
+        it('declares a float result for the scalar mode and nothing else', () => {
             // The result variable must be global so the program can use it.
-            expect(script).toContain('global avg = 0.0');
-            expect(declares(script, 'ftavg_avg_sum', '0.0')).toBeTrue();
-            expect(declares(script, 'ftavg_avg_count', '0')).toBeTrue();
-            expect(declares(script, 'ftavg_avg_target', '0')).toBeTrue();
-            expect(declares(script, 'ftavg_avg_duration', '0.0')).toBeTrue();
-            expect(declares(script, 'ftavg_avg_frequency', '0.0')).toBeTrue();
+            expect(lines(generateFtAveragePreamble(node('scalar')).getScript())).toEqual(['global avg = 0.0']);
         });
 
-        it('declares a pose result and per-axis helpers for the pose mode', () => {
-            const script = lines(generateFtAveragePreamble(node('pose')).getScript());
-            expect(script).toContain('global avg = p[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]');
-            expect(declares(script, 'ftavg_avg_sample', 'p[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]')).toBeTrue();
-            for (let axis = 0; axis < 6; axis++) {
-                expect(declares(script, `ftavg_avg_sum${axis}`, '0.0')).toBeTrue();
-            }
+        it('declares a pose result for the pose mode and nothing else', () => {
+            expect(lines(generateFtAveragePreamble(node('pose')).getScript())).toEqual(['global avg = p[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]']);
         });
 
-        it('declares every helper the script assigns', () => {
+        it('does not define the averaging function, which is shared by all nodes', () => {
             for (const mode of ['scalar', 'pose'] as FtAverageMode[]) {
-                const preamble = lines(generateFtAveragePreamble(node(mode)).getScript());
-                const helpers = lines(generateFtAverageScript(node(mode)).getScript())
-                    .map((line) => /^(ftavg_\w+) =/.exec(line)?.[1])
-                    .filter((name): name is string => !!name);
-                expect(helpers.length).toBeGreaterThan(0);
-                for (const helper of helpers) {
-                    expect(
-                        preamble.some((line) => ['', 'local ', 'global '].some((keyword) => line.startsWith(`${keyword}${helper} =`))),
-                    ).toBeTrue();
-                }
+                expect(generateFtAveragePreamble(node(mode)).getScript()).not.toContain('def ');
             }
+        });
+
+        it('declares the referenced variable by its resolved name', () => {
+            const script = lines(generateFtAveragePreamble(node('scalar', { variable: reference() }), { name: 'my_force', valueType: 'float' }).getScript());
+            expect(script).toEqual(['global my_force = 0.0']);
         });
 
         it('emits nothing for an invalid node', () => {
             expect(generateFtAveragePreamble(node('scalar', { frequency: valueInput(0) })).getScript().trim()).toBe('');
+        });
+    });
+
+    describe('generateFtAverageFunctions', () => {
+        const SCALAR_HEADER = 'def ft_average_scalar(ftavg_duration,ftavg_frequency):';
+        const POSE_HEADER = 'def ft_average_pose(ftavg_duration,ftavg_frequency):';
+
+        /** The lines of the function with this header, up to and including its closing `end`. */
+        function functionBody(script: string[], header: string): string[] {
+            const start = script.indexOf(header);
+            expect(start).toBeGreaterThan(-1);
+            let depth = 0;
+            for (let position = start; position < script.length; position++) {
+                if (/^(def|if|while)\b/.test(script[position])) {
+                    depth++;
+                } else if (script[position] === 'end' && --depth === 0) {
+                    return script.slice(start, position + 1);
+                }
+            }
+            throw new Error(`The function ${header} is not closed`);
+        }
+
+        const functions = () => lines(generateFtAverageFunctions().getScript());
+
+        it('defines one function for each mode, once', () => {
+            const script = functions();
+            expect(script.filter((line) => line.startsWith('def '))).toEqual([SCALAR_HEADER, POSE_HEADER]);
+            expect(averageFunctionName('scalar')).toBe('ft_average_scalar');
+            expect(averageFunctionName('pose')).toBe('ft_average_pose');
+        });
+
+        it('defines the function that averages force() for the scalar mode', () => {
+            const script = functionBody(functions(), SCALAR_HEADER);
+            expect(script).toContain('local ftavg_count = 0');
+            expect(script).toContain('local ftavg_sum = 0.0');
+            expect(script).toContain('ftavg_target = floor(ftavg_duration * ftavg_frequency + 0.5)');
+            expect(script).toContain('ftavg_wait = floor((1.0 / ftavg_frequency) / get_steptime() + 0.5)');
+            expect(script).toContain('while (ftavg_count < ftavg_target):');
+            expect(script).toContain('ftavg_sum = ftavg_sum + force()');
+            expect(script).toContain('sync()');
+            // The function ends by handing the average back.
+            expect(script.slice(-2)).toEqual(['return ftavg_sum / ftavg_count', 'end']);
+            expect(script.join('\n')).not.toContain('get_tcp_force');
+        });
+
+        it('defines the function that averages every axis of get_tcp_force() for the pose mode', () => {
+            const script = functionBody(functions(), POSE_HEADER);
+            expect(script).toContain('local ftavg_sample = p[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]');
+            expect(script).toContain('ftavg_sample = get_tcp_force()');
+            for (let axis = 0; axis < 6; axis++) {
+                expect(script).toContain(`local ftavg_sum${axis} = 0.0`);
+                expect(script).toContain(`ftavg_sum${axis} = ftavg_sum${axis} + ftavg_sample[${axis}]`);
+            }
+            expect(script.slice(-2)).toEqual([
+                'return p[ftavg_sum0 / ftavg_count, ftavg_sum1 / ftavg_count, ftavg_sum2 / ftavg_count, ' +
+                    'ftavg_sum3 / ftavg_count, ftavg_sum4 / ftavg_count, ftavg_sum5 / ftavg_count]',
+                'end',
+            ]);
+            expect(script.join('\n')).not.toContain('+ force()');
+        });
+
+        it('balances every block', () => {
+            const script = functions();
+            const opened = script.filter((line) => /^(def|if|while)\b/.test(line)).length;
+            const closed = script.filter((line) => line === 'end').length;
+            expect(closed).toBe(opened);
+        });
+
+        it('keeps the duration and frequency inside the limits when a function runs', () => {
+            for (const header of [SCALAR_HEADER, POSE_HEADER]) {
+                const script = functionBody(functions(), header);
+                const at = (line: string) => script.indexOf(line);
+                for (const [variable, min, max] of [
+                    ['ftavg_duration', '0.0', '3600.0'],
+                    ['ftavg_frequency', '0.1', '500.0'],
+                ]) {
+                    const low = at(`if (${variable} < ${min}):`);
+                    const high = at(`if (${variable} > ${max}):`);
+                    expect(low).toBeGreaterThan(-1);
+                    expect(script[low + 1]).toBe(`${variable} = ${min}`);
+                    expect(high).toBeGreaterThan(-1);
+                    expect(script[high + 1]).toBe(`${variable} = ${max}`);
+                }
+                // The limits are applied before the number of samples and the wait are worked out.
+                expect(at('if (ftavg_frequency > 500.0):')).toBeLessThan(at('ftavg_target = floor(ftavg_duration * ftavg_frequency + 0.5)'));
+                expect(script).toContain('if (ftavg_target < 1):');
+            }
+        });
+
+        it('declares every helper a function assigns, either as a parameter or as a local variable', () => {
+            for (const header of [SCALAR_HEADER, POSE_HEADER]) {
+                const script = functionBody(functions(), header);
+                const helpers = script.map((line) => /^(ftavg_\w+) =/.exec(line)?.[1]).filter((name): name is string => !!name);
+                expect(helpers.length).toBeGreaterThan(0);
+                for (const helper of helpers) {
+                    expect(header.includes(helper) || script.some((line) => line.startsWith(`local ${helper} =`))).toBeTrue();
+                }
+            }
+        });
+
+        it('keeps the helpers local, so no variable of the program is touched', () => {
+            const script = functions();
+            expect(script.filter((line) => /^global /.test(line))).toEqual([]);
+            // Everything between the functions is a comment, so nothing runs when they are only defined.
+            expect(script.filter((line) => line === 'end').length).toBeGreaterThan(0);
+        });
+
+        it('defines the function every node calls', () => {
+            const definitions = generateFtAverageFunctions().getScript();
+            for (const mode of ['scalar', 'pose'] as FtAverageMode[]) {
+                const call = lines(generateFtAverageScript(node(mode)).getScript()).pop() as string;
+                const called = /= (\w+)\(/.exec(call)?.[1] as string;
+                expect(definitions).toContain(`def ${called}(`);
+            }
         });
     });
 
@@ -421,11 +535,16 @@ describe('ft-average-program-node.logic', () => {
             return generateFtAverageScript(node(mode), undefined, {}, verbose).getScript();
         }
 
+        function definitions(verbose: boolean): string {
+            return generateFtAverageFunctions(verbose).getScript();
+        }
+
         it('is off unless it is asked for', () => {
             for (const mode of modes) {
                 expect(generateFtAveragePreamble(node(mode)).getScript()).toBe(preamble(mode, false));
                 expect(generateFtAverageScript(node(mode)).getScript()).toBe(body(mode, false));
             }
+            expect(generateFtAverageFunctions().getScript()).toBe(definitions(false));
         });
 
         it('adds comments and nothing else, so the program does exactly the same', () => {
@@ -433,33 +552,35 @@ describe('ft-average-program-node.logic', () => {
                 expect(statements(preamble(mode, true))).toEqual(statements(preamble(mode, false)));
                 expect(statements(body(mode, true))).toEqual(statements(body(mode, false)));
             }
+            expect(statements(definitions(true))).toEqual(statements(definitions(false)));
         });
 
-        it('adds a lot of comments to the script and none to a script of an invalid node', () => {
+        it('adds a lot of comments to the functions and one to the call, and none to an invalid node', () => {
+            const quiet = lines(definitions(false)).filter((line) => line.startsWith('#')).length;
+            const talkative = lines(definitions(true)).filter((line) => line.startsWith('#')).length;
+            expect(talkative).toBeGreaterThan(quiet + 30);
             for (const mode of modes) {
-                const quiet = lines(body(mode, false)).filter((line) => line.startsWith('#')).length;
-                const talkative = lines(body(mode, true)).filter((line) => line.startsWith('#')).length;
-                expect(talkative).toBeGreaterThan(quiet + 15);
+                expect(lines(body(mode, true)).filter((line) => line.startsWith('#')).length).toBeGreaterThan(
+                    lines(body(mode, false)).filter((line) => line.startsWith('#')).length,
+                );
             }
             const invalid = node('scalar', { frequency: valueInput(0) });
             expect(generateFtAverageScript(invalid, undefined, {}, true).getScript().trim()).toBe('');
             expect(generateFtAveragePreamble(invalid, undefined, {}, true).getScript().trim()).toBe('');
         });
 
-        it('explains every variable on the line above the place where it is declared', () => {
-            for (const mode of modes) {
-                const script = lines(preamble(mode, true));
-                const declarations = script.filter((line) => /^(local|global) /.test(line));
-                expect(declarations.length).toBeGreaterThan(5);
-                script.forEach((line, position) => {
-                    if (!/^local /.test(line)) {
-                        return;
-                    }
-                    const name = /^local (\w+) =/.exec(line)?.[1] as string;
-                    // The helper is named in the comment, followed by what it means.
-                    expect(script[position - 1]).toMatch(new RegExp(`^# ${name}: .{20,}`));
-                });
-            }
+        it('explains every variable of the functions on the line above the place where it is declared', () => {
+            const script = lines(definitions(true));
+            const declarations = script.filter((line) => /^local /.test(line));
+            expect(declarations.length).toBeGreaterThan(10);
+            script.forEach((line, position) => {
+                if (!/^local /.test(line)) {
+                    return;
+                }
+                const name = /^local (\w+) =/.exec(line)?.[1] as string;
+                // The helper is named in the comment, followed by what it means.
+                expect(script[position - 1]).toMatch(new RegExp(`^# ${name}: .{20,}`));
+            });
         });
 
         it('explains the result variable where it is declared', () => {
@@ -472,33 +593,42 @@ describe('ft-average-program-node.logic', () => {
             expect(pose[declaration - 1]).toContain('six numbers');
         });
 
+        it('explains each function above its definition and the call in the node', () => {
+            const script = lines(definitions(true));
+            script.forEach((line, position) => {
+                if (line.startsWith('def ')) {
+                    expect(script[position - 1]).toContain('function for');
+                }
+            });
+            expect(body('scalar', true)).toContain('it calls ft_average_scalar, which is defined once');
+            expect(body('pose', true)).toContain('it calls ft_average_pose, which is defined once');
+        });
+
         it('names what each of the six axes is in the totals of the pose', () => {
-            const script = preamble('pose', true);
+            const script = definitions(true);
             expect(script).toContain('force pushing along the X direction');
             expect(script).toContain('twisting force around the Z direction');
         });
 
         it('explains the loops, the waiting and every reading of the sensor', () => {
-            for (const mode of modes) {
-                const script = lines(body(mode, true));
-                script.forEach((line, position) => {
-                    if (line.startsWith('while ') || line === 'sync()' || line.includes('force()') || line.includes('get_tcp_force()')) {
-                        if (line.startsWith('#')) {
-                            return;
-                        }
-                        expect(script[position - 1]).toMatch(/^# /);
+            const script = lines(definitions(true));
+            script.forEach((line, position) => {
+                if (line.startsWith('while ') || line === 'sync()' || line.includes('force()') || line.includes('get_tcp_force()')) {
+                    if (line.startsWith('#')) {
+                        return;
                     }
-                });
-            }
-            const script = body('scalar', true);
-            expect(script).toContain('sync() pauses this script until the next controller cycle starts');
-            expect(script).toContain('get_steptime() is the length of one cycle');
-            expect(script).toContain('STEP 6');
+                    expect(script[position - 1]).toMatch(/^# /);
+                }
+            });
+            const text = definitions(true);
+            expect(text).toContain('sync() pauses this script until the next controller cycle starts');
+            expect(text).toContain('get_steptime() is the length of one cycle');
+            expect(text).toContain('STEP 5');
         });
 
         it('explains a group of lines in a plain sentence, on one line, with no markup', () => {
             for (const mode of modes) {
-                for (const script of [preamble(mode, true), body(mode, true)]) {
+                for (const script of [preamble(mode, true), body(mode, true), definitions(true)]) {
                     for (const comment of lines(script).filter((line) => line.startsWith('#'))) {
                         expect(comment.startsWith('# ')).toBeTrue();
                         expect(comment.length).toBeGreaterThan(10);
@@ -516,16 +646,79 @@ describe('ft-average-program-node.logic', () => {
         });
 
         it('explains the corrections of an out-of-range number', () => {
-            const script = body('scalar', true);
+            const script = definitions(true);
             expect(script).toContain('is below the lowest allowed value');
             expect(script).toContain('is above the highest allowed value');
         });
     });
 
+    describe('the generated script, run on a simulated controller', () => {
+        /** The script of a program with one node: the preamble, the shared functions and the node. */
+        function program(mode: FtAverageMode, duration: number, frequency: number): string {
+            const average = node(mode, { duration: valueInput(duration), frequency: valueInput(frequency) });
+            return [
+                generateFtAverageFunctions().getScript(),
+                generateFtAveragePreamble(average).getScript(),
+                generateFtAverageScript(average).getScript(),
+            ].join('\n');
+        }
+
+        it('stores the average of the force readings of the scalar mode', () => {
+            // 2 s at 4 Hz is 8 readings: 1 .. 8.
+            const result = run(program('scalar', 2, 4), { force: counting() });
+            expect(result.read('avg')).toBeCloseTo(4.5, 9);
+        });
+
+        it('waits the right number of controller cycles between the readings', () => {
+            // 4 Hz at a 2 ms cycle is 125 cycles between readings, and none after the last one.
+            expect(run(program('scalar', 2, 4), { force: counting() }).syncs()).toBe(7 * 125);
+        });
+
+        it('stores the average of every axis for the pose mode', () => {
+            let reading = 0;
+            const result = run(program('pose', 1, 3), {
+                tcpForce: () => {
+                    reading++;
+                    return [reading, 2 * reading, 3 * reading, 4 * reading, 5 * reading, 6 * reading];
+                },
+            });
+            // 3 readings: 1, 2, 3.
+            expect(result.read('avg')).toEqual([2, 4, 6, 8, 10, 12]);
+        });
+
+        it('takes at least one reading, however short the time is', () => {
+            const result = run(program('scalar', 0.0001, 1), { force: counting() });
+            expect(result.read('avg')).toBe(1);
+            expect(result.syncs()).toBe(0);
+        });
+
+        it('keeps a frequency above the limit from making the readings faster than every cycle', () => {
+            // 500 Hz is the limit, so one reading per 2 ms cycle, and 1 s is 500 readings.
+            const result = run(program('scalar', 1, 500), { force: counting() });
+            expect(result.syncs()).toBe(499);
+        });
+
+        it('gives the right average when two nodes use the same function one after the other', () => {
+            const first = node('scalar', { duration: valueInput(1), frequency: valueInput(2), variable: declaration('first') });
+            const second = node('scalar', { duration: valueInput(1), frequency: valueInput(4), variable: declaration('second') });
+            const script = [first, second]
+                .flatMap((average) => [generateFtAveragePreamble(average).getScript()])
+                .concat(generateFtAverageFunctions().getScript(), generateFtAverageScript(first).getScript(), generateFtAverageScript(second).getScript())
+                .join('\n');
+            const result = run(script, { force: counting() });
+            // The first node reads 1, 2. The second reads 3, 4, 5, 6 and starts again from zero.
+            expect(result.read('first')).toBe(1.5);
+            expect(result.read('second')).toBe(4.5);
+        });
+    });
+
     describe('helperNames', () => {
-        it('is unique per result variable and a valid identifier', () => {
-            expect(helperNames('a').count).not.toBe(helperNames('b').count);
-            expect(isVariableName(helperNames('a-b c').count)).toBeTrue();
+        it('gives valid identifiers that belong to the averaging functions', () => {
+            const helpers = helperNames();
+            for (const name of [helpers.count, helpers.duration, helpers.frequency, helpers.sum(null), helpers.sum(3)]) {
+                expect(isVariableName(name)).toBeTrue();
+                expect(name.startsWith('ftavg_')).toBeTrue();
+            }
         });
     });
 
